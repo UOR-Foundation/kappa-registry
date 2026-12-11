@@ -1,10 +1,15 @@
-![kappa-registry: UOR Foundation provisional placeholder PNG, not approved project branding](assets/readme-banner-PLACEHOLDER.png)
-
-*Illustrative placeholder pending Foundation branding review.*
+<picture>
+  <source srcset="assets/readme-banner.webp" type="image/webp">
+  <img src="assets/readme-banner.png" alt="Kappa Registry, UOR Foundation project banner with prism emblem and spectrum.">
+</picture>
 
 # kappa-registry
 
-**One content-addressed storage server for several standard client protocols, reducing duplicate storage while keeping each protocol's native interface.**
+Deploying separate storage services for every client protocol creates duplicate
+objects and operational overhead. Kappa Registry explores a single content-
+addressed substrate serving multiple standard protocols through their native
+interfaces. This is a source-checkout development guide; a passing workspace
+build is not an external interoperability or production-security certification.
 
 [Quick start](#quick-start) · [OCI registry](#oci-distribution-spec) · [Git](#git-smart-http) · [S3](#s3-compatible-api) · [Nix cache](#nix-binary-cache) · [Identity](#identity) · [Testing](#testing) · [Docs](#documentation)
 
@@ -39,11 +44,20 @@ capability-edge based with delegation chain walks up to five hops.
 ## Quick start
 
 ```bash
-cargo build --release
+cargo build --release -p kappa-server
 ./scripts/service.sh --start
+curl -f http://127.0.0.1:5000/v2/_health/ready
+./scripts/service.sh --status
 ```
 
-The server starts on `127.0.0.1:5000`. Data is stored in `./data` by default.
+Use the repository's Rust 1.95 toolchain, Bash and curl; CI also installs
+Protobuf compiler and musl tools for its release target. The helper starts the
+server on `127.0.0.1:5000` and creates a temporary store whose location is
+recorded in `tmp/registry.store`; subsequent starts reuse that store while it
+exists. The standalone binary defaults to `./data` when `KAPPA_STORE_ROOT`
+is unset. The readiness endpoint should return HTTP 200; the status command
+prints the PID and store path. This is a local smoke check, not proof of all
+protocol or persistence properties.
 On first start it generates an Ed25519 signing key, bootstraps system
 namespaces (`_root`, `_nix`, `_system`, `_admin`, `_aliases`, `_handles`),
 and begins serving all protocols.
@@ -55,7 +69,10 @@ and begins serving all protocols.
 ./scripts/service.sh --clean      # remove pid and log files
 ```
 
-Override the listen address:
+The following is an explicit network exposure example, not the default quick
+start. Authentication is disabled by default (`KAPPA_AUTH_REQUIRED=false`).
+Keep development use on loopback; before exposing it, establish authentication,
+transport security and an appropriate network boundary.
 
 ```bash
 KAPPA_LISTEN_ADDR=0.0.0.0:5000 ./scripts/service.sh --start
@@ -63,7 +80,8 @@ KAPPA_LISTEN_ADDR=0.0.0.0:5000 ./scripts/service.sh --start
 
 ### Data and persistence
 
-All state lives under `KAPPA_STORE_ROOT` (default `./data`):
+All state lives under `KAPPA_STORE_ROOT` (standalone default `./data`; the
+service helper sets a temporary path as above):
 
 - `blobs/` -- content-addressed object storage
 - `state.redb` -- database (tags, edges, sequences, metadata, namespaces, epochs)
@@ -76,7 +94,10 @@ chains, and epoch signatures. The key is never regenerated silently; a
 corrupted keystore fails hard on startup.
 
 On restart, the server recovers epoch pointers, namespace state, and upload
-sessions from the database. No data loss on clean shutdown or `kill -9`.
+sessions from the database. Recovery behavior is an implementation and test obligation; do not treat
+this as a guarantee of no data loss. Existing open persistence work includes
+[#14](https://github.com/UOR-Foundation/kappa-registry/pull/14) and
+[#15](https://github.com/UOR-Foundation/kappa-registry/pull/15).
 
 ---
 
