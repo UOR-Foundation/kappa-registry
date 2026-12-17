@@ -4,15 +4,22 @@ use topcoat::context::Cx;
 use topcoat::router::response::Response;
 use topcoat::router::{Body, RouteFuture, StatusCode};
 
-use kappa_core::types::{Direction, EdgeQuery, EdgeRelation, NamespaceRef};
+use kappa_core::types::{Direction, EdgeQuery, EdgeRelation, NamespaceRef, ResolvedNamespace};
 
 use crate::{path_param, query_param, store};
 
 pub fn list_route(cx: &Cx, body: Body) -> RouteFuture<'_> {
     Box::pin(async move {
         let _ = body;
-        let ns = crate::resolve_ns_read_async(cx).await?;
         let digest = path_param(cx, "digest");
+        if let ResolvedNamespace::NotFound { protocol, .. } =
+            topcoat::context::request_context::<ResolvedNamespace>(cx)
+        {
+            if protocol == "oci" && kappa_core::kappa::KappaLabel::parse(digest).is_ok() {
+                return index_response(Vec::new(), query_param(cx, "artifactType").is_some());
+            }
+        }
+        let ns = crate::resolve_ns_read_async(cx).await?;
         list(cx, &ns, digest).await
     })
 }
@@ -96,6 +103,13 @@ async fn list(cx: &Cx, ns: &NamespaceRef, digest: &str) -> topcoat::Result<Respo
         }));
     }
 
+    index_response(descriptors, artifact_type_filter.is_some())
+}
+
+fn index_response(
+    descriptors: Vec<serde_json::Value>,
+    filtered: bool,
+) -> topcoat::Result<Response> {
     let index = serde_json::json!({
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.index.v1+json",
@@ -109,7 +123,7 @@ async fn list(cx: &Cx, ns: &NamespaceRef, digest: &str) -> topcoat::Result<Respo
         "content-type",
         "application/vnd.oci.image.index.v1+json".parse().unwrap(),
     );
-    if artifact_type_filter.is_some() {
+    if filtered {
         response
             .headers_mut()
             .insert("oci-filters-applied", "artifactType".parse().unwrap());

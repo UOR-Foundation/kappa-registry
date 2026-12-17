@@ -17,6 +17,42 @@
 mod helpers;
 use helpers::*;
 
+#[test]
+fn absent_namespace_referrers_returns_empty_without_creating_namespace() {
+    let (_guard, base, _tmp) = start_server();
+    let c = client();
+    let url = format!("{}/v2/oci-empty/referrers/sha256:{}", base, "0".repeat(64));
+    let response = c.get(&url).send().unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/vnd.oci.image.index.v1+json"
+    );
+    let body: serde_json::Value = response.json().unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": []})
+    );
+    let filtered = c
+        .get(format!("{url}?artifactType=application/example"))
+        .send()
+        .unwrap();
+    assert_eq!(filtered.status(), 200);
+    assert_eq!(filtered.headers()["oci-filters-applied"], "artifactType");
+    let body: serde_json::Value = filtered.json().unwrap();
+    assert_eq!(body["manifests"], serde_json::json!([]));
+    let response = c
+        .get(format!("{base}/v2/oci-empty/tags/list"))
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let response = c
+        .get(format!("{base}/v2/oci-empty/referrers/not-a-digest"))
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 404);
+}
+
 // =============================================================================
 // GAP 2: Blob DELETE atomicity
 // OCI conformance run.go:1406-1431 (stateAPIBlobDeleteAtomic)
