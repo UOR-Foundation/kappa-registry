@@ -105,6 +105,10 @@ name = "auth"
 path = "tests/integration/auth.rs"
 
 [[test]]
+name = "reconcile"
+path = "tests/integration/reconcile.rs"
+
+[[test]]
 name = "federation"
 path = "tests/integration/federation.rs"
 
