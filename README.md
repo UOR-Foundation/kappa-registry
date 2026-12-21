@@ -234,7 +234,8 @@ curl -X POST "http://127.0.0.1:5000/v2/example/gc/sweep"
 curl "http://127.0.0.1:5000/v2/example/gc/status"
 ```
 
-GC traces from tagged manifests and pinned objects through typed edges.
+GC traces from tagged manifests and pinned objects through typed edges, in
+every namespace: a sweep of one namespace keeps what the others tag, pin or link.
 Tagged images survive. Orphaned layers from deleted manifests are collected.
 
 ---
