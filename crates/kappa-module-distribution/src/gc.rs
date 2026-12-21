@@ -14,6 +14,7 @@ use topcoat::router::{Body, Method, Path, RouteFn, RouteFuture, RouterBuilder, S
 
 use kappa_core::store::{blob_put_computed, KappaStore};
 use kappa_core::types::{Direction, EdgeQuery, NamespaceRef};
+use kappa_core::StoreError;
 
 use crate::{read_body, store};
 
@@ -302,31 +303,52 @@ fn run_sweep(
             .entered();
     tracing::debug!("run_sweep: collecting root set");
 
-    let mut roots = std::collections::HashSet::new();
-
-    let tags = store.tag_list(ns)?;
-    for tag in &tags {
-        roots.insert(tag.kappa.clone());
-    }
-
-    let pins = store.tag_prefix(ns, "_pin/")?;
-    for pin_tag in &pins {
-        if let Ok(pin_bytes) = store.blob_get(&pin_tag.kappa) {
-            if let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&pin_bytes) {
-                if let Some(k) = meta["kappa"].as_str() {
-                    roots.insert(k.to_string());
-                }
+    // blob_list below returns the objects of the whole store, so what to keep
+    // must come from every namespace. Tags, epochs and edges are stored under
+    // the namespace name, so each alias of a namespace is read.
+    let mut namespaces = vec![ns.clone()];
+    for record in store.namespace_list(None)? {
+        let uuid: [u8; 16] = hex::decode(&record.uuid_hex)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| {
+                StoreError::Rejected(format!("invalid namespace uuid: {}", record.uuid_hex))
+            })?;
+        for alias in record.aliases {
+            if alias != ns.as_str() {
+                namespaces.push(NamespaceRef::with_name(uuid, alias));
             }
         }
-        roots.insert(pin_tag.kappa.clone());
     }
 
-    if let Ok(Some(current)) = store.epoch_current(ns) {
-        roots.insert(current);
+    let mut roots = std::collections::HashSet::new();
+    for namespace in &namespaces {
+        for tag in store.tag_list(namespace)? {
+            // A pin is a tag named _pin/{kappa}: keep the pinned object too.
+            // A tag written under that prefix through the tag interface may
+            // point to a record that names another object: keep that as well.
+            if let Some(pinned) = tag.name.strip_prefix("_pin/") {
+                roots.insert(pinned.to_string());
+                if let Ok(record) = store.blob_get(&tag.kappa) {
+                    if let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&record) {
+                        if let Some(kappa) = meta["kappa"].as_str() {
+                            roots.insert(kappa.to_string());
+                        }
+                    }
+                }
+            }
+            roots.insert(tag.kappa);
+        }
+        if let Some(current) = store.epoch_current(namespace)? {
+            roots.insert(current);
+        }
     }
 
+    // The walk cannot return an error, so the first failed edge query is kept
+    // here and stops the sweep before anything is deleted.
+    let edge_error = std::cell::RefCell::new(None);
     let reachable = kappa_core::gc::compute_reachable(
-        &roots.iter().cloned().collect::<Vec<_>>(),
+        &roots.into_iter().collect::<Vec<_>>(),
         &|kappa: &str| {
             let query = EdgeQuery {
                 anchor: kappa.to_string(),
@@ -334,15 +356,27 @@ fn run_sweep(
                 relation: None,
                 asserter: None,
             };
-            store
-                .edge_query(ns, &query)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|e| e.relation.gc_reachable())
-                .map(|e| e.target)
-                .collect()
+            let mut targets = Vec::new();
+            for namespace in &namespaces {
+                match store.edge_query(namespace, &query) {
+                    Ok(edges) => targets.extend(
+                        edges
+                            .into_iter()
+                            .filter(|e| e.relation.gc_reachable())
+                            .map(|e| e.target),
+                    ),
+                    Err(e) => {
+                        tracing::error!(ns = %namespace, anchor = %kappa, error = %e, "gc sweep: edge query failed");
+                        edge_error.borrow_mut().get_or_insert(e);
+                    }
+                }
+            }
+            targets
         },
     );
+    if let Some(e) = edge_error.into_inner() {
+        return Err(e);
+    }
 
     let all_blobs = store.blob_list()?;
 

@@ -54,6 +54,70 @@ fn gc_sweep_preserves_tagged_blobs() {
     drop(guard);
 }
 
+#[test]
+fn gc_sweep_keeps_objects_of_other_namespaces() {
+    let (guard, base, _tmp) = start_server();
+    let c = client();
+
+    // gc-other holds a tagged manifest, a blob linked from it, and a pinned blob
+    let manifest = br#"{"schemaVersion":2,"gc":"other-namespace"}"#;
+    let linked = b"gc-other-linked-blob";
+    let pinned = b"gc-other-pinned-blob";
+    assert_eq!(push_manifest(&c, &base, "gc-other", "keep", manifest), 201);
+    assert_eq!(push_blob(&c, &base, "gc-other", linked), 201);
+    assert_eq!(push_blob(&c, &base, "gc-other", pinned), 201);
+    assert_eq!(
+        push_edge(
+            &c,
+            &base,
+            "gc-other",
+            &sha256_digest(manifest),
+            "composed-of",
+            &sha256_digest(linked),
+        ),
+        201
+    );
+    let pin = c
+        .post(format!("{}/v2/gc-other/gc/pin", base))
+        .body(serde_json::json!({"kappa": sha256_digest(pinned)}).to_string())
+        .send()
+        .unwrap();
+    assert_eq!(pin.status(), 201, "pin: {}", pin.text().unwrap());
+
+    // gc-caller holds one blob that nothing refers to, and runs the sweep
+    let orphan = b"gc-caller-orphan-blob";
+    assert_eq!(push_blob(&c, &base, "gc-caller", orphan), 201);
+    let sweep = c
+        .post(format!("{}/v2/gc-caller/gc/sweep", base))
+        .send()
+        .unwrap();
+    assert_eq!(sweep.status(), 202, "sweep: {}", sweep.text().unwrap());
+
+    let status_of = |ns: &str, content: &[u8]| {
+        c.get(format!(
+            "{}/v2/{}/blobs/{}",
+            base,
+            ns,
+            sha256_digest(content)
+        ))
+        .send()
+        .unwrap()
+        .status()
+        .as_u16()
+    };
+    assert_eq!(
+        [
+            status_of("gc-other", manifest),
+            status_of("gc-other", linked),
+            status_of("gc-other", pinned),
+            status_of("gc-caller", orphan),
+        ],
+        [200, 200, 200, 404],
+        "tagged, linked and pinned objects of gc-other must survive; the orphan must not"
+    );
+    drop(guard);
+}
+
 // =============================================================================
 // GAP 18: Schema validation before storage
 // CLAUDE.md: "validate schema (BEFORE storing)"
