@@ -325,8 +325,17 @@ fn run_sweep(
     for namespace in &namespaces {
         for tag in store.tag_list(namespace)? {
             // A pin is a tag named _pin/{kappa}: keep the pinned object too.
+            // A tag written under that prefix through the tag interface may
+            // point to a record that names another object: keep that as well.
             if let Some(pinned) = tag.name.strip_prefix("_pin/") {
                 roots.insert(pinned.to_string());
+                if let Ok(record) = store.blob_get(&tag.kappa) {
+                    if let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&record) {
+                        if let Some(kappa) = meta["kappa"].as_str() {
+                            roots.insert(kappa.to_string());
+                        }
+                    }
+                }
             }
             roots.insert(tag.kappa);
         }
@@ -357,6 +366,7 @@ fn run_sweep(
                             .map(|e| e.target),
                     ),
                     Err(e) => {
+                        tracing::error!(ns = %namespace, anchor = %kappa, error = %e, "gc sweep: edge query failed");
                         edge_error.borrow_mut().get_or_insert(e);
                     }
                 }
