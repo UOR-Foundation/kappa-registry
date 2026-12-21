@@ -69,6 +69,8 @@ pub fn auth_layer<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> topcoat::router
             match result {
                 Ok(Ok(AuthDecision::Allowed | AuthDecision::AllowedViaDelegation)) => {}
                 Ok(Ok(AuthDecision::AllowCreateNew)) => {}
+                Ok(Err(AuthError::NotFound))
+                    if missing_oci_referrers(&method, &path, &resolved) => {}
                 Ok(Err(AuthError::NotFound)) => {
                     let mut response = Response::new(Body::from("not found"));
                     *response.status_mut() = StatusCode::NOT_FOUND;
@@ -133,6 +135,24 @@ pub fn auth_layer<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> topcoat::router
 
         next.run(&cx, body).await
     })
+}
+
+// Only the OCI referrers GET for a genuinely absent alias may proceed.
+// Authentication, forbidden decisions, reserved names and storage errors remain unchanged.
+fn missing_oci_referrers(method: &str, path: &str, resolved: &ResolvedNamespace) -> bool {
+    let ResolvedNamespace::NotFound { name, protocol } = resolved else {
+        return false;
+    };
+    if method != "GET" || protocol != "oci" {
+        return false;
+    }
+    let Some((namespace, digest)) = path
+        .strip_prefix("/v2/")
+        .and_then(|rest| rest.rsplit_once("/referrers/"))
+    else {
+        return false;
+    };
+    namespace == name && kappa_core::kappa::KappaLabel::parse(digest).is_ok()
 }
 
 /// 403 with the registry's JSON error shape.

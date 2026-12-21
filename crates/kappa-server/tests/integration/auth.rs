@@ -33,6 +33,35 @@ fn authed_server() -> (ServerGuard, String, tempfile::TempDir) {
     ])
 }
 
+#[test]
+fn empty_referrers_preserves_bearer_authentication() {
+    let (_guard, base, _tmp) = authed_server();
+    let c = client();
+    let url = format!("{}/v2/auth-empty/referrers/sha256:{}", base, "0".repeat(64));
+    let response = c.get(&url).send().unwrap();
+    assert_eq!(response.status(), 401);
+    let response = c
+        .get(&url)
+        .header("Authorization", "Bearer completely-wrong-token")
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    let response = c
+        .get(&url)
+        .header("Authorization", "Bearer test-secret-token")
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: serde_json::Value = response.json().unwrap();
+    assert_eq!(body["manifests"], serde_json::json!([]));
+    let response = c
+        .get(format!("{base}/v2/auth-empty/tags/list"))
+        .header("Authorization", "Bearer test-secret-token")
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 404);
+}
+
 // =============================================================================
 // Core auth tests
 // =============================================================================

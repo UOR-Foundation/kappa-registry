@@ -106,7 +106,16 @@ pub fn namespace_layer<'a>(
         let cx = cx.with(detected_op);
 
         // Phase 3: Namespace resolution
-        let resolved = resolve_from_path(&cx, &path, protocol).await;
+        let resolved = match resolve_from_path(&cx, &path, protocol).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                tracing::error!(%error, "namespace resolution failed");
+                let mut response =
+                    topcoat::router::response::Response::new(Body::from("internal server error"));
+                *response.status_mut() = topcoat::router::StatusCode::INTERNAL_SERVER_ERROR;
+                return Ok(response);
+            }
+        };
         let cx = cx.with(resolved);
         next.run(&cx, body).await
     })
@@ -308,11 +317,15 @@ fn extract_s3_bucket(host: &str, base_domain: &str) -> Option<String> {
         .map(|b| b.to_string())
 }
 
-async fn resolve_from_path(cx: &Cx, path: &str, protocol: DetectedProtocol) -> ResolvedNamespace {
+async fn resolve_from_path(
+    cx: &Cx,
+    path: &str,
+    protocol: DetectedProtocol,
+) -> Result<ResolvedNamespace, String> {
     let parsed = extract_namespace(path, protocol);
 
     let Some((ns_name, proto)) = parsed else {
-        return ResolvedNamespace::NoNamespace;
+        return Ok(ResolvedNamespace::NoNamespace);
     };
 
     let store = app_context::<Arc<dyn KappaStore>>(cx).clone();
@@ -325,11 +338,13 @@ async fn resolve_from_path(cx: &Cx, path: &str, protocol: DetectedProtocol) -> R
     .await;
 
     match result {
-        Ok(Ok(ns)) => ResolvedNamespace::Exists(ns),
-        _ => ResolvedNamespace::NotFound {
+        Ok(Ok(ns)) => Ok(ResolvedNamespace::Exists(ns)),
+        Ok(Err(kappa_core::StoreError::NotFound(_))) => Ok(ResolvedNamespace::NotFound {
             name: ns_name,
             protocol: proto,
-        },
+        }),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(error) => Err(error.to_string()),
     }
 }
 
