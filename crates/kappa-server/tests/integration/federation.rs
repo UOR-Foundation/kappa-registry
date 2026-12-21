@@ -170,3 +170,54 @@ fn reqwest_client_timeout_honored() {
         elapsed
     );
 }
+
+#[test]
+fn reconcile_subranges_cover_tag_names_and_replay_their_fingerprints() {
+    use serde_json::{json, Value};
+    let (_guard, base, _tmp) = start_server();
+    let c = client();
+    let ns = "range-check";
+    let exchange = |msg: Value| -> Value {
+        let reply = c
+            .post(format!("{base}/v2/{ns}/_reconcile"))
+            .header("content-type", "application/json")
+            .body(msg.to_string())
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        serde_json::from_str(&reply.text().unwrap()).unwrap()
+    };
+    // Insert in reverse order. Every content label sorts outside the requested tag interval.
+    for i in (0..43).rev() {
+        let body = json!({"schemaVersion":2, "tag":i}).to_string();
+        assert_eq!(
+            push_manifest(&c, &base, ns, &format!("tag{i:03}"), body.as_bytes()),
+            201
+        );
+    }
+    let fetch =
+        |lo: &str, hi: &str| exchange(json!({"type":"items_request","lower":lo,"upper":hi}));
+    let whole = fetch("tag001", "tag042");
+    assert_eq!(whole["items"].as_array().unwrap().len(), 41);
+    let split = exchange(
+        json!({"type":"fingerprint","lower":"tag001","upper":"tag042","fingerprint":"0".repeat(64)}),
+    );
+    assert_eq!(split["type"], "subdivide");
+    let mut cursor = "tag001";
+    let mut seen = Vec::new();
+    for range in split["ranges"].as_array().unwrap() {
+        assert_eq!(range["lower"], cursor);
+        let end = range["upper"].as_str().unwrap();
+        assert!(cursor < end && end <= "tag042");
+        let part = fetch(cursor, end);
+        let items = part["items"].as_array().unwrap();
+        assert!(!items.is_empty());
+        assert_eq!(range["count"], items.len());
+        assert_eq!(exchange(range.clone())["type"], "done");
+        seen.extend(items.iter().cloned());
+        cursor = end;
+    }
+    assert_eq!(cursor, "tag042");
+    assert_eq!(whole["items"], Value::Array(seen));
+}

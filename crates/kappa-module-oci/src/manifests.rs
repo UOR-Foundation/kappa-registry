@@ -551,6 +551,20 @@ async fn manifest_delete(cx: &Cx, ns: &NamespaceRef, reference: &str) -> topcoat
 
 // -- TAG LIST -----------------------------------------------------------------
 
+// Re-encode decoded cursor and filter values as individual query components.
+fn tag_query_value(value: &str) -> String {
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
 async fn tag_list(cx: &Cx, ns: &NamespaceRef) -> topcoat::Result<Response> {
     let s = store(cx).clone();
     let n = ns.clone();
@@ -626,11 +640,16 @@ async fn tag_list(cx: &Cx, ns: &NamespaceRef) -> topcoat::Result<Response> {
 
     if has_more {
         if let Some(last_tag) = tag_names.last() {
-            let link = format!(
-                "</v2/{}/tags/list?last={}>; rel=\"next\"",
-                ns.as_str(),
-                last_tag
-            );
+            let mut query = format!("n={}&last={}", tag_names.len(), tag_query_value(last_tag));
+            if descending {
+                query.push_str("&order=desc");
+            }
+            for (key, bound) in [("after", after_param), ("before", before_param)] {
+                if let Some(value) = bound {
+                    query.push_str(&format!("&{key}={}", tag_query_value(&value)));
+                }
+            }
+            let link = format!("</v2/{}/tags/list?{query}>; rel=\"next\"", ns.as_str());
             return (
                 StatusCode::OK,
                 [

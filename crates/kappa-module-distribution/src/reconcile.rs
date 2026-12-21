@@ -70,24 +70,24 @@ async fn handle_fingerprint(
     let up = upper.to_string();
 
     // Compute our fingerprint for the range
-    let (our_fp, items) = tokio::task::spawn_blocking({
+    let (our_fp, names, items) = tokio::task::spawn_blocking({
         let s = s.clone();
         let n = n.clone();
         let lo = lo.clone();
         let up = up.clone();
         move || {
             let tags = s.tag_list(&n)?;
-            let in_range: Vec<String> = tags
-                .iter()
+            let (names, items): (Vec<_>, Vec<_>) = tags
+                .into_iter()
                 .filter(|t| {
                     !t.name.starts_with('_')
                         && t.name.as_str() >= lo.as_str()
                         && t.name.as_str() < up.as_str()
                 })
-                .map(|t| t.kappa.clone())
-                .collect();
-            let fp = blake3::hash(in_range.join(",").as_bytes());
-            Ok::<([u8; 32], Vec<String>), kappa_core::StoreError>((*fp.as_bytes(), in_range))
+                .map(|t| (t.name, t.kappa))
+                .unzip();
+            let fp = blake3::hash(items.join(",").as_bytes());
+            Ok::<_, kappa_core::StoreError>((*fp.as_bytes(), names, items))
         }
     })
     .await
@@ -128,23 +128,10 @@ async fn handle_fingerprint(
     let chunk_size = items.len().div_ceil(4);
     let mut sub_ranges = Vec::new();
     for (i, chunk) in items.chunks(chunk_size).enumerate() {
-        if chunk.is_empty() {
-            continue;
-        }
-        let sub_lower = if i == 0 {
-            lower.to_string()
-        } else {
-            chunk[0].clone()
-        };
-        let sub_upper = if i + 1 >= items.chunks(chunk_size).count() {
-            upper.to_string()
-        } else {
-            items
-                .chunks(chunk_size)
-                .nth(i + 1)
-                .and_then(|c| c.first().cloned())
-                .unwrap_or_else(|| upper.to_string())
-        };
+        // Peers select [lower, upper) by tag name, but hash the corresponding labels.
+        let start = i * chunk_size;
+        let sub_lower = if start == 0 { lower } else { &names[start] };
+        let sub_upper = names.get(start + chunk.len()).map_or(upper, String::as_str);
         let sub_fp = blake3::hash(chunk.join(",").as_bytes());
         sub_ranges.push(serde_json::json!({
             "type": "fingerprint",

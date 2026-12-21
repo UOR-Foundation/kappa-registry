@@ -521,3 +521,42 @@ fn sequence_isolated_across_namespaces() {
     );
     drop(guard);
 }
+
+#[test]
+fn follow_tag_links_preserves_page_size_order_and_bounds() {
+    let (_guard, base, _tmp) = start_server();
+    let c = client();
+    for name in ["a", "b", "c", "d", "e", "f", "g"] {
+        assert_eq!(
+            push_manifest(&c, &base, "pages", name, br#"{"schemaVersion":2}"#),
+            201
+        );
+    }
+    let mut path = "/v2/pages/tags/list?n=2&after=a&before=g&order=desc".to_owned();
+    for (i, expected) in [vec!["f", "e"], vec!["d", "c"], vec!["b"]]
+        .into_iter()
+        .enumerate()
+    {
+        let reply = c
+            .get(format!("{base}{path}"))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        if i < 2 {
+            let link = reply.headers()["link"].to_str().unwrap();
+            path = link
+                .strip_prefix('<')
+                .unwrap()
+                .strip_suffix(">; rel=\"next\"")
+                .unwrap()
+                .to_owned();
+        } else {
+            assert!(reply.headers().get("link").is_none());
+        }
+        assert_eq!(
+            reply.json::<serde_json::Value>().unwrap()["tags"],
+            serde_json::json!(expected)
+        );
+    }
+}
